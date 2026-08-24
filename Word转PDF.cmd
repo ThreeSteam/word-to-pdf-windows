@@ -116,7 +116,56 @@ try {
             }
             $document = $word.Documents.Open($sourcePath, $false, $true, $false)
             Write-Host "              文档已打开（$([int]$sw.Elapsed.TotalSeconds)s），正在导出 PDF……"
-            $document.ExportAsFixedFormat($target, 17)
+
+            # 跟随 Word 打开文档后的默认审阅显示状态：
+            # - 当前可见的修订/批注存在时，导出“包含标记”的 PDF；
+            # - 当前为无标记视图，或文档没有审阅标记时，导出清洁版 PDF。
+            # 不按文件名猜测，也不改变文档中保存的显示筛选和最终/原始视图。
+            $includeMarkup = $false
+            try {
+                $view = $document.ActiveWindow.View
+                $reviewDisplayOn = [bool]$view.ShowRevisionsAndComments
+                $visibleRevisions = (
+                    $document.Revisions.Count -gt 0 -and
+                    $reviewDisplayOn -and
+                    ([bool]$view.ShowInsertionsAndDeletions -or [bool]$view.ShowFormatChanges)
+                )
+                $visibleComments = (
+                    $document.Comments.Count -gt 0 -and
+                    $reviewDisplayOn -and
+                    [bool]$view.ShowComments
+                )
+                $includeMarkup = [bool]($visibleRevisions -or $visibleComments)
+            } catch {
+                # 少数受保护或特殊格式的文档可能无法读取窗口视图；
+                # 此时退回 Document.ShowRevisions，仍以 Word 的文档状态为准。
+                $includeMarkup = [bool](
+                    $document.ShowRevisions -and
+                    ($document.Revisions.Count -gt 0 -or $document.Comments.Count -gt 0)
+                )
+            }
+
+            $exportItem = [int]0 # wdExportDocumentContent
+            if ($includeMarkup) {
+                $document.PrintRevisions = $true
+                $exportItem = [int]7 # wdExportDocumentWithMarkup
+                Write-Host '              导出模式：跟随 Word，包含当前可见的修订标记' -ForegroundColor Cyan
+            } else {
+                $document.PrintRevisions = $false
+                Write-Host '              导出模式：跟随 Word，清洁版' -ForegroundColor Cyan
+            }
+
+            # 参数 8（Item）必须显式传入；只传前两个参数时，Word 会默认丢弃修订标记。
+            $document.ExportAsFixedFormat(
+                $target,
+                [int]17,    # wdExportFormatPDF
+                [bool]$false,
+                [int]0,     # wdExportOptimizeForPrint
+                [int]0,     # wdExportAllDocument
+                [int]1,
+                [int]1,
+                $exportItem
+            )
             $successCount++
             Write-Host "              已生成：$($source.BaseName).pdf（耗时 $([int]$sw.Elapsed.TotalSeconds)s）" -ForegroundColor Green
         } catch {
